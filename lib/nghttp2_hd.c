@@ -548,7 +548,8 @@ static void hd_map_insert(nghttp2_hd_map *map, nghttp2_hd_entry *ent) {
 
 static nghttp2_hd_entry *hd_map_find(nghttp2_hd_map *map, int *exact_match,
                                      const nghttp2_nv *nv, int32_t token,
-                                     uint32_t hash, int name_only) {
+                                     uint32_t hash, int name_only,
+                                     int last_name) {
   nghttp2_hd_entry *p;
   nghttp2_hd_entry *res = NULL;
 
@@ -559,13 +560,13 @@ static nghttp2_hd_entry *hd_map_find(nghttp2_hd_map *map, int *exact_match,
         (token == -1 && (hash != p->hash || !name_eq(&p->nv, nv)))) {
       continue;
     }
-    if (!res) {
+    if (!res || last_name) {
       res = p;
-      if (name_only) {
+      if (name_only && !last_name) {
         break;
       }
     }
-    if (value_eq(&p->nv, nv)) {
+    if (!name_only && value_eq(&p->nv, nv)) {
       res = p;
       *exact_match = 1;
       break;
@@ -709,6 +710,7 @@ int nghttp2_hd_deflate_init2(nghttp2_hd_deflater *deflater,
   }
 
   hd_map_init(&deflater->map);
+  deflater->policy = NGHTTP2_HPACK_DEFAULT;
 
   if (max_deflate_dynamic_table_size < NGHTTP2_HD_DEFAULT_MAX_BUFFER_SIZE) {
     deflater->notify_table_size_change = 1;
@@ -970,7 +972,8 @@ static int emit_indexed_block(nghttp2_bufs *bufs, size_t idx) {
   return 0;
 }
 
-static int emit_string(nghttp2_bufs *bufs, const uint8_t *str, size_t len) {
+static int emit_string(nghttp2_bufs *bufs, const uint8_t *str, size_t len,
+                       int force_huffman) {
   int rv;
   uint8_t sb[16];
   uint8_t *bufp;
@@ -980,7 +983,7 @@ static int emit_string(nghttp2_bufs *bufs, const uint8_t *str, size_t len) {
 
   enclen = nghttp2_hd_huff_encode_count(str, len);
 
-  if (enclen < len) {
+  if (force_huffman || enclen < len) {
     huffman = 1;
   } else {
     enclen = len;
@@ -1005,7 +1008,7 @@ static int emit_string(nghttp2_bufs *bufs, const uint8_t *str, size_t len) {
     return rv;
   }
 
-  if (huffman) {
+  if (huffman && len) {
     rv = nghttp2_hd_huff_encode(bufs, str, len);
   } else {
     assert(enclen == len);
@@ -1032,7 +1035,8 @@ static uint8_t pack_first_byte(int indexing_mode) {
 }
 
 static int emit_indname_block(nghttp2_bufs *bufs, size_t idx,
-                              const nghttp2_nv *nv, int indexing_mode) {
+                              const nghttp2_nv *nv, int indexing_mode,
+                              int force_huffman) {
   int rv;
   uint8_t *bufp;
   size_t blocklen;
@@ -1065,7 +1069,7 @@ static int emit_indname_block(nghttp2_bufs *bufs, size_t idx,
     return rv;
   }
 
-  rv = emit_string(bufs, nv->value, nv->valuelen);
+  rv = emit_string(bufs, nv->value, nv->valuelen, force_huffman);
   if (rv != 0) {
     return rv;
   }
@@ -1074,7 +1078,7 @@ static int emit_indname_block(nghttp2_bufs *bufs, size_t idx,
 }
 
 static int emit_newname_block(nghttp2_bufs *bufs, const nghttp2_nv *nv,
-                              int indexing_mode) {
+                              int indexing_mode, int force_huffman) {
   int rv;
 
   DEBUGF(
@@ -1086,12 +1090,12 @@ static int emit_newname_block(nghttp2_bufs *bufs, const nghttp2_nv *nv,
     return rv;
   }
 
-  rv = emit_string(bufs, nv->name, nv->namelen);
+  rv = emit_string(bufs, nv->name, nv->namelen, force_huffman);
   if (rv != 0) {
     return rv;
   }
 
-  rv = emit_string(bufs, nv->value, nv->valuelen);
+  rv = emit_string(bufs, nv->value, nv->valuelen, force_huffman);
   if (rv != 0) {
     return rv;
   }
@@ -1172,7 +1176,7 @@ typedef struct {
 } search_result;
 
 static search_result search_static_table(const nghttp2_nv *nv, int32_t token,
-                                         int name_only) {
+                                         int name_only, int firefox) {
   search_result res = {token, 0};
   int i;
   const nghttp2_hd_static_entry *ent;
@@ -1185,10 +1189,13 @@ static search_result search_static_table(const nghttp2_nv *nv, int32_t token,
        i <= NGHTTP2_TOKEN_WWW_AUTHENTICATE && static_table[i].token == token;
        ++i) {
     ent = &static_table[i];
+    if (firefox) {
+      res.index = i;
+    }
     if (ent->value.len == nv->valuelen &&
         memcmp(ent->value.base, nv->value, nv->valuelen) == 0) {
       res.index = i;
-      res.name_value_match = 1;
+      res.name_value_match = !(firefox && token == NGHTTP2_TOKEN__PATH);
       return res;
     }
   }
@@ -1198,17 +1205,22 @@ static search_result search_static_table(const nghttp2_nv *nv, int32_t token,
 static search_result search_hd_table(nghttp2_hd_context *context,
                                      const nghttp2_nv *nv, int32_t token,
                                      int indexing_mode, nghttp2_hd_map *map,
-                                     uint32_t hash) {
+                                     uint32_t hash, int firefox) {
   search_result res = {-1, 0};
   const nghttp2_hd_entry *ent;
   int exact_match;
   int name_only = indexing_mode == NGHTTP2_HD_NEVER_INDEXING;
 
   exact_match = 0;
-  ent = hd_map_find(map, &exact_match, nv, token, hash, name_only);
+  ent = hd_map_find(map, &exact_match, nv, token, hash, name_only, firefox);
 
+  /* Firefox keeps the last matching name across both tables, stopping
+     on an exact match.  A matching :path still uses a literal value. */
   if (!exact_match && token >= 0 && token <= NGHTTP2_TOKEN_WWW_AUTHENTICATE) {
-    return search_static_table(nv, token, name_only);
+    res = search_static_table(nv, token, name_only, firefox);
+    if (!firefox || res.name_value_match || token == NGHTTP2_TOKEN__PATH) {
+      return res;
+    }
   }
 
   if (ent == NULL) {
@@ -1249,10 +1261,16 @@ int nghttp2_hd_deflate_change_table_size(
   size_t next_bufsize = nghttp2_min_size(
       settings_max_dynamic_table_size, deflater->deflate_hd_table_bufsize_max);
 
+  if (deflater->policy == NGHTTP2_HPACK_CHROME &&
+      next_bufsize == deflater->ctx.hd_table_bufsize_max) {
+    return 0;
+  }
+  if (deflater->policy != NGHTTP2_HPACK_CHROME ||
+      next_bufsize < deflater->ctx.hd_table_bufsize_max) {
+    deflater->min_hd_table_bufsize_max =
+        nghttp2_min_size(deflater->min_hd_table_bufsize_max, next_bufsize);
+  }
   deflater->ctx.hd_table_bufsize_max = next_bufsize;
-
-  deflater->min_hd_table_bufsize_max =
-      nghttp2_min_size(deflater->min_hd_table_bufsize_max, next_bufsize);
 
   deflater->notify_table_size_change = 1;
 
@@ -1328,6 +1346,31 @@ static const nghttp2_nv *nghttp2_hd_table_get2(nghttp2_hd_context *context,
 
 static int hd_deflate_decide_indexing(nghttp2_hd_deflater *deflater,
                                       const nghttp2_nv *nv, int32_t token) {
+  if (nv->flags & NGHTTP2_NV_FLAG_NO_INDEX) {
+    return NGHTTP2_HD_NEVER_INDEXING;
+  }
+
+  if (deflater->policy == NGHTTP2_HPACK_CHROME) {
+    if (nv->namelen && nv->name[0] == ':' && token != NGHTTP2_TOKEN__AUTHORITY) {
+      return NGHTTP2_HD_WITHOUT_INDEXING;
+    }
+    return NGHTTP2_HD_WITH_INDEXING;
+  }
+
+  if (token == NGHTTP2_TOKEN_AUTHORIZATION ||
+      (token == NGHTTP2_TOKEN_COOKIE && nv->valuelen < 20)) {
+    return NGHTTP2_HD_NEVER_INDEXING;
+  }
+
+  if (deflater->policy == NGHTTP2_HPACK_FIREFOX) {
+    size_t limit = deflater->ctx.hd_table_bufsize_max;
+    if (token == NGHTTP2_TOKEN__PATH || limit < 128 ||
+        entry_room(nv->namelen, nv->valuelen) > limit / 2) {
+      return NGHTTP2_HD_WITHOUT_INDEXING;
+    }
+    return NGHTTP2_HD_WITH_INDEXING;
+  }
+
   if (token == NGHTTP2_TOKEN__PATH || token == NGHTTP2_TOKEN_AGE ||
       token == NGHTTP2_TOKEN_CONTENT_LENGTH || token == NGHTTP2_TOKEN_ETAG ||
       token == NGHTTP2_TOKEN_IF_MODIFIED_SINCE ||
@@ -1350,6 +1393,7 @@ static int deflate_nv(nghttp2_hd_deflater *deflater, nghttp2_bufs *bufs,
   int32_t token;
   nghttp2_mem *mem;
   uint32_t hash = 0;
+  int firefox = deflater->policy == NGHTTP2_HPACK_FIREFOX;
 
   DEBUGF("deflatehd: deflating %.*s: %.*s\n", (int)nv->namelen, nv->name,
          (int)nv->valuelen, nv->value);
@@ -1363,19 +1407,10 @@ static int deflate_nv(nghttp2_hd_deflater *deflater, nghttp2_bufs *bufs,
     hash = static_table[token].hash;
   }
 
-  /* Don't index authorization header field since it may contain low
-     entropy secret data (e.g., id/password).  Also cookie header
-     field with less than 20 bytes value is also never indexed.  This
-     is the same criteria used in Firefox codebase. */
-  indexing_mode =
-      token == NGHTTP2_TOKEN_AUTHORIZATION ||
-              (token == NGHTTP2_TOKEN_COOKIE && nv->valuelen < 20) ||
-              (nv->flags & NGHTTP2_NV_FLAG_NO_INDEX)
-          ? NGHTTP2_HD_NEVER_INDEXING
-          : hd_deflate_decide_indexing(deflater, nv, token);
+  indexing_mode = hd_deflate_decide_indexing(deflater, nv, token);
 
   res = search_hd_table(&deflater->ctx, nv, token, indexing_mode,
-                        &deflater->map, hash);
+                        &deflater->map, hash, firefox);
 
   idx = res.index;
 
@@ -1428,9 +1463,9 @@ static int deflate_nv(nghttp2_hd_deflater *deflater, nghttp2_bufs *bufs,
     }
   }
   if (idx == -1) {
-    rv = emit_newname_block(bufs, nv, indexing_mode);
+    rv = emit_newname_block(bufs, nv, indexing_mode, firefox);
   } else {
-    rv = emit_indname_block(bufs, (size_t)idx, nv, indexing_mode);
+    rv = emit_indname_block(bufs, (size_t)idx, nv, indexing_mode, firefox);
   }
   if (rv != 0) {
     return rv;
@@ -1571,7 +1606,6 @@ size_t nghttp2_hd_deflate_bound(nghttp2_hd_deflater *deflater,
                                 const nghttp2_nv *nva, size_t nvlen) {
   size_t n = 0;
   size_t i;
-  (void)deflater;
 
   /* Possible Maximum Header Table Size Change.  Encoding (1u << 31) -
      1 using 4 bit prefix requires 6 bytes.  We may emit this at most
@@ -1579,16 +1613,19 @@ size_t nghttp2_hd_deflate_bound(nghttp2_hd_deflater *deflater,
   n += 12;
 
   /* Use Literal Header Field without indexing - New Name, since it is
-     most space consuming format.  Also we choose the less one between
-     non-huffman and huffman, so using literal byte count is
-     sufficient for upper bound.
+     most space consuming format.  Only Firefox can expand strings.
 
      Encoding (1u << 31) - 1 using 7 bit prefix requires 6 bytes.  We
      need 2 of this for |nvlen| header fields. */
   n += 6 * 2 * nvlen;
 
   for (i = 0; i < nvlen; ++i) {
-    n += nva[i].namelen + nva[i].valuelen;
+    if (deflater && deflater->policy == NGHTTP2_HPACK_FIREFOX) {
+      n += nghttp2_hd_huff_encode_count(nva[i].name, nva[i].namelen);
+      n += nghttp2_hd_huff_encode_count(nva[i].value, nva[i].valuelen);
+    } else {
+      n += nva[i].namelen + nva[i].valuelen;
+    }
   }
 
   return n;
@@ -2309,12 +2346,12 @@ void nghttp2_hd_inflate_del(nghttp2_hd_inflater *inflater) {
 int nghttp2_hd_emit_indname_block(nghttp2_bufs *bufs, size_t idx,
                                   nghttp2_nv *nv, int indexing_mode) {
 
-  return emit_indname_block(bufs, idx, nv, indexing_mode);
+  return emit_indname_block(bufs, idx, nv, indexing_mode, 0);
 }
 
 int nghttp2_hd_emit_newname_block(nghttp2_bufs *bufs, nghttp2_nv *nv,
                                   int indexing_mode) {
-  return emit_newname_block(bufs, nv, indexing_mode);
+  return emit_newname_block(bufs, nv, indexing_mode, 0);
 }
 
 int nghttp2_hd_emit_table_size(nghttp2_bufs *bufs, size_t table_size) {

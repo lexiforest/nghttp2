@@ -36,6 +36,7 @@
 
 static const MunitTest tests[] = {
     munit_void_test(test_nghttp2_hd_deflate),
+    munit_void_test(test_nghttp2_hd_browser_policies),
     munit_void_test(test_nghttp2_hd_deflate_same_indexed_repr),
     munit_void_test(test_nghttp2_hd_inflate_indexed),
     munit_void_test(test_nghttp2_hd_inflate_indname_noinc),
@@ -63,6 +64,106 @@ static const MunitTest tests[] = {
 const MunitSuite hd_suite = {
     "/hd", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE,
 };
+
+void test_nghttp2_hd_browser_policies(void) {
+  nghttp2_hd_deflater deflater;
+  nghttp2_mem *mem = nghttp2_mem_default();
+  nghttp2_nv path = MAKE_NV(":path", "/");
+  nghttp2_nv other = MAKE_NV(":path", "/abc");
+  nghttp2_nv put = MAKE_NV(":method", "PUT");
+  nghttp2_nv auth = MAKE_NV("authorization", "secret");
+  nghttp2_nv cookie = MAKE_NV("cookie", "12345678901234567890");
+  nghttp2_nv length = MAKE_NV("content-length", "1");
+  nghttp2_nv expanded = MAKE_NV("etag", "~");
+  nghttp2_nv edge = MAKE_NV("x", "01234567890123456789012345678901");
+  uint8_t buf[128];
+
+#define ENCODE(field)                                                          \
+  assert_true(nghttp2_hd_deflate_hd2(&deflater, buf, sizeof(buf), &(field), 1) \
+              > 0)
+
+  assert_int(0, ==, nghttp2_hd_deflate_init2(&deflater, UINT32_MAX, mem));
+  deflater.policy = NGHTTP2_HPACK_CHROME;
+  assert_int(0, ==, nghttp2_hd_deflate_change_table_size(&deflater, 4096));
+  ENCODE(path);
+  assert_int(buf[0], ==, 0x84);
+  ENCODE(other);
+  assert_int(buf[0], ==, 0x04);
+  ENCODE(put);
+  assert_int(buf[0], ==, 0x02);
+  ENCODE(put);
+  assert_int(buf[0], ==, 0x02);
+  ENCODE(length);
+  assert_int(buf[0], ==, 0x5c);
+  assert_int(buf[1], ==, 1);
+  ENCODE(auth);
+  assert_int(buf[0], ==, 0x57);
+  auth.flags = NGHTTP2_NV_FLAG_NO_INDEX;
+  ENCODE(auth);
+  assert_int(buf[0], ==, 0x1f);
+  auth.flags = NGHTTP2_NV_FLAG_NONE;
+  assert_int(0, ==, nghttp2_hd_deflate_change_table_size(&deflater, 65536));
+  ENCODE(path);
+  assert_int(buf[0], ==, 0x3f);
+  assert_size(nghttp2_hd_deflate_get_max_dynamic_table_size(&deflater), ==,
+              65536);
+  assert_int(0, ==, nghttp2_hd_deflate_change_table_size(&deflater, 32));
+  ENCODE(path);
+  ENCODE(length);
+  assert_int(buf[0], ==, 0x5c);
+  assert_size(nghttp2_hd_deflate_get_dynamic_table_size(&deflater), ==, 0);
+  nghttp2_hd_deflate_free(&deflater);
+
+  assert_int(0, ==, nghttp2_hd_deflate_init(&deflater, mem));
+  deflater.policy = NGHTTP2_HPACK_FIREFOX;
+  ENCODE(path);
+  assert_int(buf[0], ==, 0x04);
+  assert_int(buf[1], ==, 0x81);
+  ENCODE(other);
+  assert_int(buf[0], ==, 0x05);
+  ENCODE(put);
+  assert_int(buf[0], ==, 0x43);
+  ENCODE(put);
+  assert_int(buf[0], ==, 0xbe);
+  ENCODE(length);
+  assert_int(buf[0], ==, 0x5c);
+  assert_int(buf[1], ==, 0x81);
+  ENCODE(auth);
+  assert_int(buf[0], ==, 0x1f);
+  --cookie.valuelen;
+  ENCODE(cookie);
+  assert_int(buf[0], ==, 0x1f);
+  ++cookie.valuelen;
+  ENCODE(cookie);
+  assert_int(buf[0], ==, 0x60);
+  ENCODE(expanded);
+  assert_int(buf[1], ==, 0x82);
+
+  /* One name byte and 32 bytes of overhead leave 31 value bytes. */
+  assert_int(0, ==, nghttp2_hd_deflate_change_table_size(&deflater, 128));
+  ENCODE(path);
+  ENCODE(edge);
+  assert_int(buf[0], ==, 0x00);
+  --edge.valuelen;
+  ENCODE(edge);
+  assert_int(buf[0], ==, 0x40);
+  assert_int(0, ==, nghttp2_hd_deflate_change_table_size(&deflater, 127));
+  ENCODE(path);
+  ENCODE(put);
+  assert_int(buf[0], ==, 0x03);
+  nghttp2_hd_deflate_free(&deflater);
+
+  assert_int(0, ==, nghttp2_hd_deflate_init(&deflater, mem));
+  deflater.policy = NGHTTP2_HPACK_SAFARI;
+  ENCODE(path);
+  assert_int(buf[0], ==, 0x84);
+  ENCODE(length);
+  assert_int(buf[0], ==, 0x0f);
+  ENCODE(auth);
+  assert_int(buf[0], ==, 0x1f);
+  nghttp2_hd_deflate_free(&deflater);
+#undef ENCODE
+}
 
 void test_nghttp2_hd_deflate(void) {
   nghttp2_hd_deflater deflater;

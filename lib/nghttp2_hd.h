@@ -218,6 +218,7 @@ typedef struct {
 } nghttp2_hd_map;
 
 struct nghttp2_hd_deflater {
+  nghttp2_hpack_policy policy;
   nghttp2_hd_context ctx;
   nghttp2_hd_map map;
   /* The upper limit of the header table size the deflater accepts. */

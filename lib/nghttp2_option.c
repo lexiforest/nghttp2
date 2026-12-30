@@ -110,6 +110,20 @@ void nghttp2_option_set_max_send_header_block_length(nghttp2_option *option,
   option->max_send_header_block_length = val;
 }
 
+void nghttp2_option_set_hpack_policy(nghttp2_option *option,
+                                     nghttp2_hpack_policy policy) {
+  option->opt_set_mask |= NGHTTP2_OPT_HPACK_POLICY;
+  option->hpack_policy = policy;
+}
+
+void nghttp2_option_set_headers_frame_size(nghttp2_option *option, size_t size) {
+  option->opt_set_mask |= NGHTTP2_OPT_HEADERS_FRAME_SIZE;
+  if (size <= NGHTTP2_PRIORITY_SPECLEN || size >= NGHTTP2_MAX_PAYLOADLEN) {
+    size = 0;
+  }
+  option->headers_frame_size = size;
+}
+
 void nghttp2_option_set_max_deflate_dynamic_table_size(nghttp2_option *option,
                                                        size_t val) {
   option->opt_set_mask |= NGHTTP2_OPT_MAX_DEFLATE_DYNAMIC_TABLE_SIZE;

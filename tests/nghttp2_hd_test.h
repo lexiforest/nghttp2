@@ -36,6 +36,7 @@
 extern const MunitSuite hd_suite;
 
 munit_void_test_decl(test_nghttp2_hd_deflate);
+munit_void_test_decl(test_nghttp2_hd_browser_policies);
 munit_void_test_decl(test_nghttp2_hd_deflate_same_indexed_repr);
 munit_void_test_decl(test_nghttp2_hd_inflate_indexed);
 munit_void_test_decl(test_nghttp2_hd_inflate_indname_noinc);

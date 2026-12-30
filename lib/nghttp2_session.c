@@ -590,12 +590,19 @@ static int session_new(nghttp2_session **session_ptr,
     if (option->opt_set_mask & NGHTTP2_OPT_MAX_CONTINUATIONS) {
       (*session_ptr)->max_continuations = option->max_continuations;
     }
+
+    if (option->opt_set_mask & NGHTTP2_OPT_HEADERS_FRAME_SIZE) {
+      (*session_ptr)->headers_frame_size = option->headers_frame_size;
+    }
   }
 
   rv = nghttp2_hd_deflate_init2(&(*session_ptr)->hd_deflater,
                                 max_deflate_dynamic_table_size, mem);
   if (rv != 0) {
     goto fail_hd_deflater;
+  }
+  if (option && (option->opt_set_mask & NGHTTP2_OPT_HPACK_POLICY)) {
+    (*session_ptr)->hd_deflater.policy = option->hpack_policy;
   }
   rv = nghttp2_hd_inflate_init(&(*session_ptr)->hd_inflater, mem);
   if (rv != 0) {
@@ -608,6 +615,12 @@ static int session_new(nghttp2_session **session_ptr,
 
   if (nbuffer == 0) {
     nbuffer = 1;
+  }
+
+  if ((*session_ptr)->headers_frame_size) {
+    nbuffer = (*session_ptr)->max_send_header_block_length /
+                  (*session_ptr)->headers_frame_size +
+              1;
   }
 
   /* 1 for Pad Field. */
@@ -2253,6 +2266,11 @@ static int session_headers_add_pad(nghttp2_session *session,
   max_payloadlen = nghttp2_min_size(NGHTTP2_MAX_PAYLOADLEN,
                                     frame->hd.length + NGHTTP2_MAX_PADLEN);
 
+  if (frame->hd.type == NGHTTP2_HEADERS && session->headers_frame_size) {
+    max_payloadlen =
+        nghttp2_min_size(max_payloadlen, session->headers_frame_size);
+  }
+
   padded_payloadlen =
       session_call_select_padding(session, frame, max_payloadlen);
 
@@ -2270,6 +2288,27 @@ static int session_headers_add_pad(nghttp2_session *session,
   frame->headers.padlen = padlen;
 
   return 0;
+}
+
+static int session_pack_headers(nghttp2_session *session,
+                                nghttp2_headers *headers) {
+  nghttp2_bufs *bufs = &session->aob.framebufs;
+  size_t chunk_length = bufs->chunk_length;
+  uint8_t *end = bufs->head->buf.end;
+  int rv;
+
+  /* Only the first buffer is retained across frames.  Limit its usable
+     space and the size of new CONTINUATION buffers during compression.
+     DATA and other frame types still need the full buffer. */
+  if (session->headers_frame_size) {
+    bufs->chunk_length = bufs->offset + session->headers_frame_size;
+    bufs->head->buf.end = bufs->head->buf.begin + bufs->chunk_length;
+  }
+
+  rv = nghttp2_frame_pack_headers(bufs, headers, &session->hd_deflater);
+  bufs->head->buf.end = end;
+  bufs->chunk_length = chunk_length;
+  return rv;
 }
 
 static size_t session_estimate_headers_payload(nghttp2_session *session,
@@ -2475,8 +2514,7 @@ static int session_prep_frame(nghttp2_session *session,
       return NGHTTP2_ERR_FRAME_SIZE_ERROR;
     }
 
-    rv = nghttp2_frame_pack_headers(&session->aob.framebufs, &frame->headers,
-                                    &session->hd_deflater);
+    rv = session_pack_headers(session, &frame->headers);
 
     if (rv != 0) {
       return rv;

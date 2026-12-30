@@ -3117,6 +3117,26 @@ NGHTTP2_EXTERN void
 nghttp2_option_set_max_send_header_block_length(nghttp2_option *option,
                                                 size_t val);
 
+/* curl-impersonate extensions.  These affect only outbound headers. */
+#define NGHTTP2_HAS_HPACK_POLICY 1
+
+typedef enum {
+  NGHTTP2_HPACK_DEFAULT = 0,
+  NGHTTP2_HPACK_CHROME,
+  NGHTTP2_HPACK_FIREFOX,
+  NGHTTP2_HPACK_SAFARI
+} nghttp2_hpack_policy;
+
+/* Chrome permits indexing credentials.  NGHTTP2_NV_FLAG_NO_INDEX
+   always takes precedence.  Safari currently uses the default encoder. */
+NGHTTP2_EXTERN void nghttp2_option_set_hpack_policy(
+    nghttp2_option *option, nghttp2_hpack_policy policy);
+
+/* HEADERS and CONTINUATION payload limit, including priority bytes.
+   Values outside [6, 16384] restore the default. */
+NGHTTP2_EXTERN void
+nghttp2_option_set_headers_frame_size(nghttp2_option *option, size_t size);
+
 /**
  * @function
  *

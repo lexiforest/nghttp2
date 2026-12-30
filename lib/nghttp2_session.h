@@ -292,6 +292,7 @@ struct nghttp2_session {
   /* The maximum length of header block to send.  Calculated by the
      same way as nghttp2_hd_deflate_bound() does. */
   size_t max_send_header_block_length;
+  size_t headers_frame_size;
   /* The maximum number of settings accepted per SETTINGS frame. */
   size_t max_settings;
   /* The maximum number of CONTINUATION frames following an incoming

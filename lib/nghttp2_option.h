@@ -72,6 +72,8 @@ typedef enum {
   NGHTTP2_OPT_NO_RFC9113_LEADING_AND_TRAILING_WS_VALIDATION = 1 << 14,
   NGHTTP2_OPT_STREAM_RESET_RATE_LIMIT = 1 << 15,
   NGHTTP2_OPT_MAX_CONTINUATIONS = 1 << 16,
+  NGHTTP2_OPT_HPACK_POLICY = 1 << 17,
+  NGHTTP2_OPT_HEADERS_FRAME_SIZE = 1 << 18,
 } nghttp2_option_flag;
 
 /**
@@ -87,6 +89,8 @@ struct nghttp2_option {
    * NGHTTP2_OPT_MAX_SEND_HEADER_BLOCK_LENGTH
    */
   size_t max_send_header_block_length;
+  nghttp2_hpack_policy hpack_policy;
+  size_t headers_frame_size;
   /**
    * NGHTTP2_OPT_MAX_DEFLATE_DYNAMIC_TABLE_SIZE
    */
